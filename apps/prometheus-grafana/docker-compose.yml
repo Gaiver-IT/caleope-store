@@ -1,6 +1,6 @@
 services:
   prometheus:
-    image: prom/prometheus:latest
+    image: prom/prometheus:v3.13.7
     container_name: caleope-prometheus
     restart: unless-stopped
     command:
@@ -17,7 +17,7 @@ services:
       - "host.docker.internal:host-gateway"
 
   grafana:
-    image: grafana/grafana:latest
+    image: grafana/grafana:13.1.13
     container_name: caleope-grafana
     restart: unless-stopped
     depends_on:

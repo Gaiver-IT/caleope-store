@@ -30,6 +30,8 @@ fi
 # ── prometheus.yml ──
 # Utiliser host.docker.internal (résolu via extra_hosts dans le compose) ──
 # host-gateway = IP de l'hôte vue depuis le container Docker.
+# Une configuration en place (cibles ajoutées à la main) n'est JAMAIS réécrite.
+if [ ! -s "${APP_DATA_DIR}/prometheus/prometheus.yml" ]; then
 cat > "${APP_DATA_DIR}/prometheus/prometheus.yml" << 'PROM_EOF'
 global:
   scrape_interval: 15s
@@ -43,6 +45,7 @@ scrape_configs:
       - target_label: instance
         replacement: "caleope-daemon"
 PROM_EOF
+fi
 
 # ── Grafana datasource : Prometheus ──
 cat > "${APP_DATA_DIR}/grafana/provisioning/datasources/prometheus.yml" << EOF
@@ -144,6 +147,23 @@ _garde() { # $1 = clé DANS secrets.env, $2 = commande d'engendrement
     if [ -n "${cur}" ]; then printf '%s' "${cur}"; else eval "$2"; fi
 }
 
+# Réinstallation / montée : secrets.env (et son SSO) restent tels quels.
+# Le SSO n'est configuré qu'à la première installation.
+if [ -s "${_SECRETS}" ]; then
+    echo "  ✓ secrets.env existant conservé (SSO non modifié)"
+    # Le compose est régénéré : remettre la résolution d'Authentik si le SSO existe.
+    AK_HOST=$(sed -n 's#^GF_AUTH_GENERIC_OAUTH_TOKEN_URL=https://\([^/]*\)/.*#\1#p' "${_SECRETS}" | head -1)
+    TRAEFIK_IP=$(docker inspect traefik --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' 2>/dev/null | awk '{print $1}') || true
+    if [ -n "${AK_HOST}" ] && [ -n "${TRAEFIK_IP}" ]; then
+        awk -v domain="${AK_HOST}" -v ip="${TRAEFIK_IP}" '
+/^  grafana:/ { g=1 }
+g && /^    env_file:/ && !done { print "    extra_hosts:"; print "      - \"" domain ":" ip "\""; done=1 }
+{ print }
+' "${CALEOPE_APP_DIR}/compose.yml" > "${CALEOPE_APP_DIR}/compose.yml.tmp" \
+            && mv "${CALEOPE_APP_DIR}/compose.yml.tmp" "${CALEOPE_APP_DIR}/compose.yml"
+    fi
+    GRAFANA_PASSWORD="(inchangé)"
+else
 # ── Générer les credentials Grafana ──
 # GRAFANA_ADMIN_PASSWORD et GF_SECURITY_ADMIN_PASSWORD portent la MÊME valeur
 # (cette variable) : garder la clé GRAFANA_ADMIN_PASSWORD suffit pour les deux.
@@ -270,6 +290,8 @@ in_grafana && /^    env_file:/ && !extra_done {
     fi
 fi
 echo "CALEOPE_AUTH_MIDDLEWARE=${CALEOPE_AUTH_MIDDLEWARE}" >> "${APP_CONFIG_DIR}/secrets.env"
+
+fi
 
 # ── Post-install ──
 cat > "${APP_CONFIG_DIR}/post-install.txt" << EOF
