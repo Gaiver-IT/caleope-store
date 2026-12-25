@@ -10,8 +10,12 @@ mkdir -p "${CONFIG_DIR}"
 mkdir -p "${DATA_DIR}/"{data,db}
 
 # ── Params ──────────────────────────────────────────────────────────────────
-ADMIN_USER="${CALEOPE_PARAM_ADMIN_USER:-git-admin}"
-ADMIN_EMAIL="${CALEOPE_PARAM_ADMIN_EMAIL:-admin@${CALEOPE_DOMAIN}}"
+# Paramètre explicite, sinon valeur déjà en place, sinon défaut.
+_en_place() { grep -m1 "^$1=" "${CONFIG_DIR}/secrets.env" 2>/dev/null | cut -d= -f2- || true; }
+ADMIN_USER="${CALEOPE_PARAM_ADMIN_USER:-$(_en_place GITEA_ADMIN_USER)}"
+ADMIN_USER="${ADMIN_USER:-git-admin}"
+ADMIN_EMAIL="${CALEOPE_PARAM_ADMIN_EMAIL:-$(_en_place GITEA_ADMIN_EMAIL)}"
+ADMIN_EMAIL="${ADMIN_EMAIL:-admin@${CALEOPE_DOMAIN}}"
 
 # ── Secrets : engendrés UNE FOIS, jamais réécrits ───────────────────────────
 #
@@ -39,6 +43,11 @@ ADMIN_PASS=$(_garde     GITEA_ADMIN_PASS               "openssl rand -base64 16 
 SECRET_KEY=$(_garde     GITEA__security__SECRET_KEY    "openssl rand -hex 32")
 JWT_SECRET=$(_garde     GITEA__oauth2__JWT_SECRET      "openssl rand -hex 32")
 INTERNAL_TOKEN=$(_garde GITEA__security__INTERNAL_TOKEN "openssl rand -hex 32")
+
+# Inscription publique : une réinstallation ne doit pas la rouvrir. Ordre :
+# paramètre explicite, puis réglage en place, puis valeur d'origine (ouverte).
+DISABLE_REG="${CALEOPE_PARAM_DISABLE_REGISTRATION:-}"
+[ -n "${DISABLE_REG}" ] || DISABLE_REG=$(_garde GITEA__service__DISABLE_REGISTRATION "echo false")
 
 [ -f "${_SECRETS}" ] && echo "  ✓ Secrets existants conservés (base et sessions préservées)"
 
@@ -83,7 +92,7 @@ GITEA__security__SECRET_KEY=${SECRET_KEY}
 GITEA__security__INTERNAL_TOKEN=${INTERNAL_TOKEN}
 GITEA__oauth2__JWT_SECRET=${JWT_SECRET}
 GITEA__security__INSTALL_LOCK=true
-GITEA__service__DISABLE_REGISTRATION=false
+GITEA__service__DISABLE_REGISTRATION=${DISABLE_REG}
 ${MAIL_BLOCK}
 
 # Bootstrap

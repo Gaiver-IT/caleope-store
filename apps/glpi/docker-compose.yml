@@ -26,6 +26,8 @@ services:
       - MARIADB_DATABASE=glpi
       - MARIADB_USER=glpi
       - TIMEZONE=Europe/Paris
+      # Sans version, l'image télécharge la dernière publiée à chaque création.
+      - VERSION_GLPI=11.0.11
     extra_hosts:
       - "${AUTHENTIK_DOMAIN}:host-gateway"
     entrypoint: ["/bin/bash", "/opt/glpi-init.sh"]

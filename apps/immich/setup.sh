@@ -304,6 +304,35 @@ if [ -z "${_BRANCHE}" ] && [ -n "${_OIDC_PREC}" ]; then
     echo "  ⚠ Authentik injoignable : liaison précédente conservée."
 fi
 
+# ── Limites posées sur le moteur d'apprentissage ─────────────────────────────
+# Une réinstallation régénère compose.yml : des limites mémoire/CPU ajoutées
+# après une saturation disparaîtraient. On reprend celles du conteneur en place.
+if docker inspect immich-machine-learning >/dev/null 2>&1; then
+    docker inspect immich-machine-learning > /tmp/immich_ml.json
+    docker image inspect "$(docker inspect -f '{{.Image}}' immich-machine-learning)" > /tmp/immich_ml_img.json 2>/dev/null || echo '[{}]' > /tmp/immich_ml_img.json
+    python3 - "${CALEOPE_APP_DIR}/compose.yml" <<'PY'
+import json, sys
+c = json.load(open("/tmp/immich_ml.json"))[0]
+img = (json.load(open("/tmp/immich_ml_img.json"))[0].get("Config") or {}).get("Env") or []
+mem, cpus = c["HostConfig"].get("Memory") or 0, c["HostConfig"].get("NanoCpus") or 0
+env = [e for e in c["Config"].get("Env") or [] if e.startswith("MACHINE_LEARNING_") and e not in img]
+extra = []
+if cpus:
+    extra.append('    cpus: "${IMMICH_ML_CPUS:-%g}"' % (cpus / 1e9))
+if mem:
+    extra.append('    mem_limit: "${IMMICH_ML_MEMORY_LIMIT:-%d}"' % mem)
+if env:
+    extra.append("    environment:")
+    extra += ['      %s: %s' % (k, json.dumps(v)) for k, v in (e.split("=", 1) for e in env)]
+if extra:
+    text = open(sys.argv[1]).read()
+    mark = "    container_name: immich-machine-learning\n"
+    open(sys.argv[1], "w").write(text.replace(mark, mark + "\n".join(extra) + "\n", 1))
+    print("  ✓ Limites du moteur d'apprentissage conservées")
+PY
+    rm -f /tmp/immich_ml.json /tmp/immich_ml_img.json
+fi
+
 # ── bootstrap.sh (admin signup + OAuth2 Immich après démarrage) ──────────────
 # setup.sh tourne à l'étape 7 (avant docker compose up étape 9).
 # Le bootstrap container attend qu'Immich soit prêt, crée l'admin et configure OAuth2.

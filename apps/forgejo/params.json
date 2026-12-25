@@ -14,5 +14,13 @@
     "type": "string",
     "required": true,
     "default": ""
+  },
+  {
+    "id": "DISABLE_REGISTRATION",
+    "label": "Fermer l'inscription publique (true/false)",
+    "description": "true : seuls les administrateurs créent des comptes. Vide : conserve le réglage en place.",
+    "type": "string",
+    "required": false,
+    "default": ""
   }
 ]

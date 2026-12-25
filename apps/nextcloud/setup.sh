@@ -43,6 +43,35 @@ PREV_OIDC_CLIENT_ID=$(_prev NC_OIDC_CLIENT_ID)
 PREV_OIDC_CLIENT_SECRET=$(_prev NC_OIDC_CLIENT_SECRET)
 PREV_OIDC_DISCOVERY_URI=$(_prev NC_OIDC_DISCOVERY_URI)
 
+# ── Tâches de fond : un conteneur « nextcloud-cron » en place est conservé ────
+# Sans lui, « up --remove-orphans » le supprime et les tâches s'arrêtent sans
+# aucune erreur. Placé avant les verrous de version, qui s'appliquent aussi à lui.
+if docker inspect nextcloud-cron >/dev/null 2>&1 && ! grep -q '^  nextcloud-cron:' "${CALEOPE_APP_DIR}/compose.yml"; then
+    python3 - "${CALEOPE_APP_DIR}/compose.yml" "${CALEOPE_BASE_DIR}" <<'PY'
+import sys
+path, base = sys.argv[1:3]
+bloc = f"""  nextcloud-cron:
+    image: nextcloud:latest
+    container_name: nextcloud-cron
+    restart: unless-stopped
+    depends_on:
+      - nextcloud
+    entrypoint: /cron.sh
+    env_file:
+      - {base}/app-config/nextcloud/secrets.env
+    volumes:
+      - {base}/app-data/nextcloud/html:/var/www/html
+    networks:
+      - caleope-internal
+
+"""
+text = open(path).read()
+assert "  nextcloud-bootstrap:\n" in text
+open(path, "w").write(text.replace("  nextcloud-bootstrap:\n", bloc + "  nextcloud-bootstrap:\n", 1))
+PY
+    echo "  ✓ Conteneur de tâches de fond conservé"
+fi
+
 # ── Ne jamais changer de version MAJEURE par une réinstallation ──────────────
 # L'image « latest » est retirée à chaque `install --force` : une simple mise à
 # jour de la base ferait alors passer Nextcloud à la majeure suivante. Sur une

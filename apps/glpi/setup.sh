@@ -36,6 +36,13 @@ BASE_DOMAIN=$(grep "^CALEOPE_DOMAIN=" "${CALEOPE_BASE_DIR}/caleope.conf" | cut -
 AUTHENTIK_DOMAIN=$(grep "^AUTHENTIK_DOMAIN=" "${CALEOPE_BASE_DIR}/app-config/authentik/secrets.env" 2>/dev/null | cut -d= -f2- || true)
 [ -n "${AUTHENTIK_DOMAIN}" ] || AUTHENTIK_DOMAIN="authentik.${BASE_DOMAIN}"
 
+# Adresses et identifiants SSO déjà réglés : à relire AVANT la réécriture.
+_prev() { [ -f "${_SECRETS}" ] && grep -m1 "^$1=" "${_SECRETS}" 2>/dev/null | cut -d= -f2- || true; }
+PREV_OIDC=$([ -f "${_SECRETS}" ] && grep '^OIDC_' "${_SECRETS}" 2>/dev/null || true)
+PREV_AUTHORIZE=$(_prev OIDC_AUTHORIZE_URL)
+PREV_TOKEN=$(_prev OIDC_TOKEN_URL)
+PREV_USERINFO=$(_prev OIDC_USERINFO_URL)
+
 cat > "${CONFIG_DIR}/secrets.env" << EOF
 # MariaDB
 MYSQL_ROOT_PASSWORD=${DB_ROOT_PASS}
@@ -269,13 +276,19 @@ if [ -d "${CALEOPE_BASE_DIR}/apps-installed/authentik" ]; then
 OIDC_CLIENT_ID=${OIDC_CLIENT_ID}
 OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET}
 OIDC_REDIRECT_URI_BASE=${REDIRECT_URI_BASE}
-OIDC_AUTHORIZE_URL=https://${AUTHENTIK_DOMAIN}/application/o/authorize/
-OIDC_TOKEN_URL=https://${AUTHENTIK_DOMAIN}/application/o/token/
-OIDC_USERINFO_URL=https://${AUTHENTIK_DOMAIN}/application/o/userinfo/
+OIDC_AUTHORIZE_URL=${PREV_AUTHORIZE:-https://${AUTHENTIK_DOMAIN}/application/o/authorize/}
+OIDC_TOKEN_URL=${PREV_TOKEN:-http://authentik-server:9000/application/o/token/}
+OIDC_USERINFO_URL=${PREV_USERINFO:-http://authentik-server:9000/application/o/userinfo/}
 OIDCENV
     else
         echo "  ⚠ SSO OIDC désactivé (voir /tmp/caleope_glpi_sso.log)"
     fi
+fi
+
+# Authentik muet pendant une réinstallation : le SSO en place est conservé.
+if ! grep -q '^OIDC_CLIENT_ID=' "${CONFIG_DIR}/secrets.env" && [ -n "${PREV_OIDC}" ]; then
+    printf '%s\n' "${PREV_OIDC}" >> "${CONFIG_DIR}/secrets.env"
+    echo "  ⚠ Authentik injoignable : réglages SSO précédents conservés."
 fi
 
 # ── Une réinstallation ne change pas la version de GLPI ──────────────────────
@@ -285,7 +298,7 @@ fi
 _GLPI_V=$(docker cp glpi:/var/www/html/glpi/src/autoload/constants.php - 2>/dev/null \
     | tar -xO 2>/dev/null | sed -nE "s/.*define\('GLPI_VERSION', *'([0-9]+\.[0-9]+\.[0-9]+)'\).*/\1/p" | head -1 || true)
 if [ -n "${_GLPI_V}" ]; then
-    sed -i -E "s#^([[:space:]]*)- TIMEZONE=Europe/Paris[[:space:]]*\$#&\n\1- VERSION_GLPI=${_GLPI_V}#" "${CALEOPE_APP_DIR}/compose.yml"
+    sed -i -E "s#^([[:space:]]*- VERSION_GLPI=).*#\1${_GLPI_V}#" "${CALEOPE_APP_DIR}/compose.yml"
     echo "  ✓ GLPI maintenu en ${_GLPI_V}"
 fi
 
