@@ -43,6 +43,28 @@ PREV_OIDC_CLIENT_ID=$(_prev NC_OIDC_CLIENT_ID)
 PREV_OIDC_CLIENT_SECRET=$(_prev NC_OIDC_CLIENT_SECRET)
 PREV_OIDC_DISCOVERY_URI=$(_prev NC_OIDC_DISCOVERY_URI)
 
+# ── Ne jamais changer de version MAJEURE par une réinstallation ──────────────
+# L'image « latest » est retirée à chaque `install --force` : une simple mise à
+# jour de la base ferait alors passer Nextcloud à la majeure suivante. Sur une
+# installation existante, on reste sur la majeure déjà en place.
+_NC_VER="${CALEOPE_BASE_DIR}/app-data/nextcloud/html/version.php"
+if [ -f "${_NC_VER}" ]; then
+    _NC_MAJ=$(sed -nE "s/^\\\$OC_VersionString = '([0-9]+)\..*/\1/p" "${_NC_VER}")
+    if [ -n "${_NC_MAJ}" ]; then
+        sed -i -E "s#^([[:space:]]*image: nextcloud):latest[[:space:]]*\$#\1:${_NC_MAJ}#" "${CALEOPE_APP_DIR}/compose.yml"
+        echo "  ✓ Nextcloud maintenu sur la version majeure ${_NC_MAJ}"
+    fi
+fi
+
+# Même règle pour OnlyOffice : « latest » franchit aussi les majeures. On fige
+# la version du conteneur en place (lue même arrêté).
+_OO_V=$(docker cp nextcloud-onlyoffice:/var/lib/dpkg/status - 2>/dev/null | tar -xO 2>/dev/null \
+    | awk '/^Package: onlyoffice-documentserver$/{f=1} f && /^Version:/ && !v {v=$2} END{print v}' | cut -d- -f1 || true)
+if [ -n "${_OO_V}" ]; then
+    sed -i -E "s#^([[:space:]]*image: onlyoffice/documentserver):latest[[:space:]]*\$#\1:${_OO_V}#" "${CALEOPE_APP_DIR}/compose.yml"
+    echo "  ✓ OnlyOffice maintenu en ${_OO_V}"
+fi
+
 # Domaines dérivés du domaine de base depuis caleope.conf
 BASE_DOMAIN=$(grep "^CALEOPE_DOMAIN=" "${CALEOPE_BASE_DIR}/caleope.conf" | cut -d= -f2) || true
 ONLYOFFICE_DOMAIN="onlyoffice.${BASE_DOMAIN}"

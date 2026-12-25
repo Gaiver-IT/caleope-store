@@ -278,6 +278,17 @@ OIDCENV
     fi
 fi
 
+# ── Une réinstallation ne change pas la version de GLPI ──────────────────────
+# L'image diouxx télécharge GLPI à la création du conteneur et prend la DERNIÈRE
+# version publiée : recréer le conteneur suffisait à sauter une majeure. Sur une
+# installation existante, on fige la version qui tourne.
+_GLPI_V=$(docker cp glpi:/var/www/html/glpi/src/autoload/constants.php - 2>/dev/null \
+    | tar -xO 2>/dev/null | sed -nE "s/.*define\('GLPI_VERSION', *'([0-9]+\.[0-9]+\.[0-9]+)'\).*/\1/p" | head -1 || true)
+if [ -n "${_GLPI_V}" ]; then
+    sed -i -E "s#^([[:space:]]*)- TIMEZONE=Europe/Paris[[:space:]]*\$#&\n\1- VERSION_GLPI=${_GLPI_V}#" "${CALEOPE_APP_DIR}/compose.yml"
+    echo "  ✓ GLPI maintenu en ${_GLPI_V}"
+fi
+
 # ── glpi-init.sh : init automatique dans le container glpi ───────────────────
 # Lance /opt/glpi-start.sh (Apache) en background puis installe GLPI via CLI
 # et configure le plugin oauth2sso. Tourne comme entrypoint du container glpi.

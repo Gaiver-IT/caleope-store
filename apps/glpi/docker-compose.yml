@@ -1,6 +1,6 @@
 services:
   glpi-db:
-    image: mariadb:11
+    image: mariadb:11.8.10
     container_name: glpi-db
     restart: unless-stopped
     env_file:

@@ -141,6 +141,10 @@ SMTP_USER="${CALEOPE_SMTP_USER:-}"
 SMTP_PASS="${CALEOPE_SMTP_PASS:-}"
 SMTP_FROM="${CALEOPE_SMTP_FROM:-noreply@${CALEOPE_DOMAIN}}"
 
+# Secret OIDC déjà écrit : à relire AVANT la réécriture, sinon une montée de
+# version perd la liaison Authentik (extra_hosts, certificat et variables).
+_OIDC_PREC=$(grep -m1 '^IMMICH_OIDC_CLIENT_SECRET=' "${_SECRETS}" 2>/dev/null | cut -d= -f2- || true)
+
 cat > "${CONFIG_DIR}/secrets.env" << EOF
 # PostgreSQL
 POSTGRES_PASSWORD=${DB_PASS}
@@ -174,71 +178,18 @@ chmod 600 "${CONFIG_DIR}/secrets.env"
 # Immich supporte OAuth2 natif. On crée un provider OIDC dans Authentik ici
 # (Authentik est déjà en cours depuis la machine hôte).
 # La configuration dans Immich se fait via le bootstrap container (après démarrage).
-IMMICH_OIDC_SECRET=""
-if [ -d "${CALEOPE_BASE_DIR}/apps-installed/authentik" ]; then
-    AK_SECRETS="${CALEOPE_BASE_DIR}/app-config/authentik/secrets.env"
-    if [ -f "${AK_SECRETS}" ]; then
-        AK_TOKEN=$(grep "^AUTHENTIK_BOOTSTRAP_TOKEN=" "${AK_SECRETS}" | cut -d= -f2-) || true
-        AK_DOMAIN=$(grep "^AUTHENTIK_DOMAIN=" "${AK_SECRETS}" | cut -d= -f2- || echo "")
-        [ -n "${AK_DOMAIN}" ] || AK_DOMAIN="authentik.${CALEOPE_DOMAIN#*.}"
-
-        if [ -n "${AK_TOKEN}" ]; then
-            AK_PORT=$(python3 -c "import json; d=json.load(open('${CALEOPE_BASE_DIR}/runtime/apps/authentik.json')); print(next((p['host'] for p in d.get('ports',[]) if p['name']=='web'), 9000))" 2>/dev/null || echo "9000")
-            AK_BASE="http://localhost:${AK_PORT}/api/v3"
-            AK_HA="Authorization: Bearer ${AK_TOKEN}"
-            AK_HJ="Content-Type: application/json"
-
-            echo "  → Configuration OAuth2 Immich dans Authentik..."
-
-            AUTH_FLOW=$(curl -sf --max-time 10 -H "${AK_HA}" \
-                "${AK_BASE}/flows/instances/?slug=default-provider-authorization-implicit-consent" \
-                | python3 -c "import sys,json; d=json.load(sys.stdin); print(d['results'][0]['pk'] if d['results'] else '')" 2>/dev/null || echo "")
-            INVAL_FLOW=$(curl -sf --max-time 10 -H "${AK_HA}" \
-                "${AK_BASE}/flows/instances/?slug=default-provider-invalidation-flow" \
-                | python3 -c "import sys,json; d=json.load(sys.stdin); print(d['results'][0]['pk'] if d['results'] else '')" 2>/dev/null || echo "")
-
-            if [ -n "${AUTH_FLOW}" ] && [ -n "${INVAL_FLOW}" ]; then
-                IMMICH_OIDC_SECRET=$(openssl rand -hex 16)
-                PROV_BODY=$(python3 -c "
-import json
-print(json.dumps({
-    'name': 'Immich',
-    'authorization_flow': '${AUTH_FLOW}',
-    'invalidation_flow': '${INVAL_FLOW}',
-    'client_type': 'confidential',
-    'client_id': 'immich',
-    'client_secret': '${IMMICH_OIDC_SECRET}',
-    'redirect_uris': [{'matching_mode': 'strict', 'url': 'https://${CALEOPE_DOMAIN}/auth/login'}],
-    'sub_mode': 'hashed_user_id',
-    'include_claims_in_id_token': True,
-}))
-" 2>/dev/null)
-                PROV_PK=$(curl -sf --max-time 10 -X POST -H "${AK_HA}" -H "${AK_HJ}" \
-                    "${AK_BASE}/providers/oauth2/" -d "${PROV_BODY}" \
-                    | python3 -c "import sys,json; print(json.load(sys.stdin).get('pk',''))" 2>/dev/null || echo "")
-
-                if [ -n "${PROV_PK}" ]; then
-                    curl -sf --max-time 10 -X POST -H "${AK_HA}" -H "${AK_HJ}" \
-                        "${AK_BASE}/core/applications/" \
-                        -d "{\"name\":\"Immich\",\"slug\":\"immich-sso\",\"provider\":${PROV_PK},\"meta_launch_url\":\"https://${CALEOPE_DOMAIN}/\"}" \
-                        >/dev/null 2>&1 || true
-
-                    # Groupes Authentik
-                    curl -sf --max-time 10 -X POST -H "${AK_HA}" -H "${AK_HJ}" \
-                        "${AK_BASE}/core/groups/" \
-                        -d "{\"name\":\"caleope-immich-users\",\"is_superuser\":false}" \
-                        >/dev/null 2>&1 || true
-                    curl -sf --max-time 10 -X POST -H "${AK_HA}" -H "${AK_HJ}" \
-                        "${AK_BASE}/core/groups/" \
-                        -d "{\"name\":\"caleope-immich-admins\",\"is_superuser\":false}" \
-                        >/dev/null 2>&1 || true
-
+_brancher_authentik() { # $1 = domaine Authentik, $2 = secret OIDC
+    local AK_DOMAIN="$1" IMMICH_OIDC_SECRET="$2" TRAEFIK_IP TRAEFIK_CERT
                     # extra_hosts + cert Traefik pour que Immich joigne Authentik
                     TRAEFIK_IP=$(docker inspect traefik \
                         --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' 2>/dev/null | awk '{print $1}' || echo "")
                     TRAEFIK_CERT="${CALEOPE_BASE_DIR}/data/traefik/certs/authentik.crt"
 
-                    if [ -n "${TRAEFIK_IP}" ] && [ -f "${TRAEFIK_CERT}" ]; then
+                    # Ne forcer la résolution vers Traefik que s'il sert vraiment Authentik en
+                    # HTTPS. Derrière un proxy amont il n'est routé qu'en HTTP : la
+                    # ligne extra_hosts mènerait alors à un 404 et casserait la connexion.
+                    if [ -n "${TRAEFIK_IP}" ] && [ -f "${TRAEFIK_CERT}" ] && curl -skf --max-time 10 -o /dev/null \
+                        --resolve "${AK_DOMAIN}:443:${TRAEFIK_IP}" "https://${AK_DOMAIN}/application/o/immich-sso/.well-known/openid-configuration"; then
                         awk -v domain="${AK_DOMAIN}" -v ip="${TRAEFIK_IP}" -v cert="${TRAEFIK_CERT}" '
 /^  immich-server:$/ { in_svc=1 }
 /^  [a-z]/ && !/^  immich-server:$/ { in_svc=0 }
@@ -266,11 +217,91 @@ IMMICH_OIDC_CLIENT_ID=immich
 IMMICH_OIDC_CLIENT_SECRET=${IMMICH_OIDC_SECRET}
 IMMICH_OIDC_ISSUER_URL=https://${AK_DOMAIN}/application/o/immich-sso/
 OIDCENV
+}
+_BRANCHE=""
+
+IMMICH_OIDC_SECRET=""
+if [ -d "${CALEOPE_BASE_DIR}/apps-installed/authentik" ]; then
+    AK_SECRETS="${CALEOPE_BASE_DIR}/app-config/authentik/secrets.env"
+    if [ -f "${AK_SECRETS}" ]; then
+        AK_TOKEN=$(grep "^AUTHENTIK_BOOTSTRAP_TOKEN=" "${AK_SECRETS}" | cut -d= -f2-) || true
+        AK_DOMAIN=$(grep "^AUTHENTIK_DOMAIN=" "${AK_SECRETS}" | cut -d= -f2- || echo "")
+        [ -n "${AK_DOMAIN}" ] || AK_DOMAIN="authentik.${CALEOPE_DOMAIN#*.}"
+
+        if [ -n "${AK_TOKEN}" ]; then
+            AK_PORT=$(python3 -c "import json; d=json.load(open('${CALEOPE_BASE_DIR}/runtime/apps/authentik.json')); print(next((p['host'] for p in d.get('ports',[]) if p['name']=='web'), 9000))" 2>/dev/null || echo "9000")
+            AK_BASE="http://localhost:${AK_PORT}/api/v3"
+            AK_HA="Authorization: Bearer ${AK_TOKEN}"
+            AK_HJ="Content-Type: application/json"
+
+            echo "  → Configuration OAuth2 Immich dans Authentik..."
+
+            AUTH_FLOW=$(curl -sf --max-time 10 -H "${AK_HA}" \
+                "${AK_BASE}/flows/instances/?slug=default-provider-authorization-implicit-consent" \
+                | python3 -c "import sys,json; d=json.load(sys.stdin); print(d['results'][0]['pk'] if d['results'] else '')" 2>/dev/null || echo "")
+            INVAL_FLOW=$(curl -sf --max-time 10 -H "${AK_HA}" \
+                "${AK_BASE}/flows/instances/?slug=default-provider-invalidation-flow" \
+                | python3 -c "import sys,json; d=json.load(sys.stdin); print(d['results'][0]['pk'] if d['results'] else '')" 2>/dev/null || echo "")
+
+            if [ -n "${AUTH_FLOW}" ] && [ -n "${INVAL_FLOW}" ]; then
+                # Fournisseur déjà présent (montée de version, réinstallation) :
+                # Authentik refuse d'en créer un second du même nom. On reprend
+                # le sien, avec son secret, puis on rebranche comme au 1er jour.
+                _EXISTANT=$(curl -sf --max-time 10 -H "${AK_HA}" "${AK_BASE}/providers/oauth2/?page_size=100" \
+                    | python3 -c "import sys,json; print(next((str(p['pk'])+' '+p['client_secret'] for p in json.load(sys.stdin)['results'] if p.get('client_id')=='immich'), ''))" 2>/dev/null || echo "")
+                IMMICH_OIDC_SECRET=$(openssl rand -hex 16)
+                PROV_BODY=$(python3 -c "
+import json
+print(json.dumps({
+    'name': 'Immich',
+    'authorization_flow': '${AUTH_FLOW}',
+    'invalidation_flow': '${INVAL_FLOW}',
+    'client_type': 'confidential',
+    'client_id': 'immich',
+    'client_secret': '${IMMICH_OIDC_SECRET}',
+    'redirect_uris': [{'matching_mode': 'strict', 'url': 'https://${CALEOPE_DOMAIN}/auth/login'}],
+    'sub_mode': 'hashed_user_id',
+    'include_claims_in_id_token': True,
+}))
+" 2>/dev/null)
+                if [ -n "${_EXISTANT}" ]; then
+                    PROV_PK="${_EXISTANT%% *}"
+                    IMMICH_OIDC_SECRET="${_EXISTANT#* }"
+                else
+                    PROV_PK=$(curl -sf --max-time 10 -X POST -H "${AK_HA}" -H "${AK_HJ}" \
+                        "${AK_BASE}/providers/oauth2/" -d "${PROV_BODY}" \
+                        | python3 -c "import sys,json; print(json.load(sys.stdin).get('pk',''))" 2>/dev/null || echo "")
+                fi
+
+                if [ -n "${PROV_PK}" ]; then
+                    curl -sf --max-time 10 -X POST -H "${AK_HA}" -H "${AK_HJ}" \
+                        "${AK_BASE}/core/applications/" \
+                        -d "{\"name\":\"Immich\",\"slug\":\"immich-sso\",\"provider\":${PROV_PK},\"meta_launch_url\":\"https://${CALEOPE_DOMAIN}/\"}" \
+                        >/dev/null 2>&1 || true
+
+                    # Groupes Authentik
+                    curl -sf --max-time 10 -X POST -H "${AK_HA}" -H "${AK_HJ}" \
+                        "${AK_BASE}/core/groups/" \
+                        -d "{\"name\":\"caleope-immich-users\",\"is_superuser\":false}" \
+                        >/dev/null 2>&1 || true
+                    curl -sf --max-time 10 -X POST -H "${AK_HA}" -H "${AK_HJ}" \
+                        "${AK_BASE}/core/groups/" \
+                        -d "{\"name\":\"caleope-immich-admins\",\"is_superuser\":false}" \
+                        >/dev/null 2>&1 || true
+
+                    _brancher_authentik "${AK_DOMAIN}" "${IMMICH_OIDC_SECRET}"
+                    _BRANCHE=1
                     echo "  ✓ Immich OAuth2 configuré dans Authentik (PK=${PROV_PK})"
                 fi
             fi
         fi
     fi
+fi
+
+if [ -z "${_BRANCHE}" ] && [ -n "${_OIDC_PREC}" ]; then
+    _AKD=$(grep -m1 '^AUTHENTIK_DOMAIN=' "${CALEOPE_BASE_DIR}/app-config/authentik/secrets.env" 2>/dev/null | cut -d= -f2- || true)
+    _brancher_authentik "${_AKD:-authentik.${CALEOPE_DOMAIN#*.}}" "${_OIDC_PREC}"
+    echo "  ⚠ Authentik injoignable : liaison précédente conservée."
 fi
 
 # ── bootstrap.sh (admin signup + OAuth2 Immich après démarrage) ──────────────
@@ -281,11 +312,11 @@ cat > "${CONFIG_DIR}/bootstrap.sh" << 'BOOTSTRAP'
 set -e
 
 IMMICH_URL="http://immich-server.:2283"
-MAX_WAIT=180
+MAX_WAIT=600
 WAITED=0
 
 echo "→ Immich bootstrap : attente de l'API..."
-until curl -sf --max-time 5 "${IMMICH_URL}/api/server/about" >/dev/null 2>&1; do
+until curl -sf --max-time 5 "${IMMICH_URL}/api/server/ping" >/dev/null 2>&1; do
     sleep 5
     WAITED=$((WAITED + 5))
     [ "${WAITED}" -lt "${MAX_WAIT}" ] || { echo "⚠ Immich non joignable après ${MAX_WAIT}s — skip"; exit 0; }
@@ -300,14 +331,20 @@ SIGNUP_RESP=$(curl -s --max-time 10 -X POST "${IMMICH_URL}/api/auth/admin-sign-u
 
 if echo "${SIGNUP_RESP}" | grep -q '"email"'; then
     echo "  ✓ Admin Immich créé : ${IMMICH_ADMIN_EMAIL}"
+    ADMIN_NEUF=1
 elif echo "${SIGNUP_RESP}" | grep -qi "already\|exists"; then
     echo "  ✓ Admin déjà existant"
 else
     echo "  ⚠ Signup: ${SIGNUP_RESP}"
 fi
 
-# Configurer OAuth2 si OIDC credentials disponibles
-if [ -n "${IMMICH_OIDC_CLIENT_SECRET:-}" ] && [ -n "${IMMICH_OIDC_ISSUER_URL:-}" ]; then
+# Configurer OAuth2 si OIDC credentials disponibles — installation NEUVE seulement.
+# Une réinstallation (mise à jour) ne doit pas changer la façon de se connecter :
+# l'activer ici ouvrirait la création automatique de comptes sans que personne
+# l'ait demandé.
+if [ -z "${ADMIN_NEUF:-}" ]; then
+    echo "  ✓ Installation existante : réglages de connexion inchangés"
+elif [ -n "${IMMICH_OIDC_CLIENT_SECRET:-}" ] && [ -n "${IMMICH_OIDC_ISSUER_URL:-}" ]; then
     echo "→ Configuration OAuth2 Immich..."
     TOKEN=$(curl -sf --max-time 10 -X POST "${IMMICH_URL}/api/auth/login" \
         -H "Content-Type: application/json" \
@@ -319,7 +356,9 @@ if [ -n "${IMMICH_OIDC_CLIENT_SECRET:-}" ] && [ -n "${IMMICH_OIDC_ISSUER_URL:-}"
         NEW_CFG=$(echo "${CURR_CFG}" | python3 -c "
 import sys, json
 d = json.load(sys.stdin)
-d['oauth'] = {
+if d.get('oauth', {}).get('enabled'):
+    print('DEJA'); sys.exit(0)
+d['oauth'] = dict(d.get('oauth', {}), **{
     'enabled': True,
     'issuerUrl': '${IMMICH_OIDC_ISSUER_URL}',
     'clientId': '${IMMICH_OIDC_CLIENT_ID}',
@@ -332,10 +371,12 @@ d['oauth'] = {
     'buttonText': 'Se connecter avec Authentik',
     'autoRegister': True,
     'autoLaunch': False,
-}
+})
 print(json.dumps(d))
 " 2>/dev/null || echo "")
-        if [ -n "${NEW_CFG}" ]; then
+        if [ "${NEW_CFG}" = "DEJA" ]; then
+            echo "  ✓ OAuth2 déjà réglé — réglages conservés"
+        elif [ -n "${NEW_CFG}" ]; then
             curl -sf -X PUT "${IMMICH_URL}/api/system-config" \
                 -H "Content-Type: application/json" \
                 -H "Authorization: Bearer ${TOKEN}" \
